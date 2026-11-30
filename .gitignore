@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Model weights (download per README)
+models/*.gguf
+
+# Private writing-style skills (personal, not for publishing)
+styles/my-writing-style.md
+styles/private/
+
+# Local tool config
+.vincent/
+.DS_Store
