@@ -13,3 +13,6 @@ styles/private/
 # Local tool config
 .vincent/
 .DS_Store
+
+# Secrets (Modal tokens, app password)
+.env

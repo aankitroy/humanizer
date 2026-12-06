@@ -6,16 +6,20 @@ follow the model's USAGE.md exactly: raw completion, byte-for-byte prompt,
 temperature 1.0 / top-p 0.95 with every other sampler off, stop on EOS only.
 """
 
+import base64
 import json
 import os
 import re
+import secrets
+import zlib
 
 import httpx
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import image_meta
 import tells
 from style import PROFILES, to_lowercase
 
@@ -106,8 +110,31 @@ def score(src: str, out: str) -> dict:
     return {"score": round(s, 2), "ai_phrases": ai, "copy": round(copy, 2), "missing": missing}
 
 
+def read_dotenv(path: str) -> dict:
+    """Minimal .env reader (KEY=value lines). Values are used directly, never exported."""
+    out = {}
+    try:
+        for line in open(path):
+            key, sep, value = line.strip().partition("=")
+            if sep and key and not key.startswith("#"):
+                out[key.strip()] = value.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return out
+
+
+# Optional cloud backend: the Modal deployment (see modal_app.py). When its URL is set
+# in .env, the page offers "Modal cloud GPU" next to "This Mac" and rewrites sent there
+# are relayed through this server, signed in with the hosted page's password.
+_dotenv = read_dotenv(os.path.join(HERE, ".env"))
+REMOTE_URL = (os.environ.get("HUMANIZER_REMOTE_URL") or _dotenv.get("HUMANIZER_REMOTE_URL", "")).rstrip("/")
+REMOTE_PASSWORD = _dotenv.get("HUMANIZER_PASSWORD", "")
+BACKENDS = {"local": "This Mac"} | ({"modal": "Modal cloud GPU"} if REMOTE_URL else {})
+
+
 class RewriteRequest(BaseModel):
     text: str = Field(min_length=1, max_length=60_000)
+    backend: str = "local"     # "local" (Ollama here) or "modal" (relay to REMOTE_URL)
     versions: int = Field(default=3, ge=1, le=6)
     style: str | None = None   # rules profile, e.g. "my-writing-style"
     voice: str | None = None   # voice profile, e.g. "indian-tech-founder"
@@ -116,6 +143,29 @@ class RewriteRequest(BaseModel):
 
 
 app = FastAPI(title="Humanizer")
+
+# Optional password (used when hosted). The browser shows its own sign-in box;
+# any username works, the password must match HUMANIZER_PASSWORD.
+PASSWORD = os.environ.get("HUMANIZER_PASSWORD", "")
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    if PASSWORD:
+        ok = False
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("basic "):
+            try:
+                _, _, given = base64.b64decode(auth[6:]).decode().partition(":")
+                ok = secrets.compare_digest(given.encode(), PASSWORD.encode())
+            except (ValueError, UnicodeDecodeError):
+                pass
+        if not ok:
+            return Response("Password required", status_code=401,
+                            headers={"WWW-Authenticate": 'Basic realm="Humanizer", charset="UTF-8"'})
+    return await call_next(request)
+
+
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
 
 
@@ -124,8 +174,16 @@ def index():
     return FileResponse(os.path.join(HERE, "static", "index.html"))
 
 
+@app.get("/api/backends")
+def backends():
+    return {"backends": BACKENDS}
+
+
 @app.get("/api/info")
-async def info():
+async def info(backend: str = "local"):
+    if backend == "modal" and "modal" in BACKENDS:
+        # Not pinged on purpose: any request wakes (and bills) the cloud GPU.
+        return {"model": MODEL, "backend": "modal", "backends": BACKENDS}
     try:
         async with httpx.AsyncClient(timeout=5) as client:
             r = await client.post(f"{OLLAMA_URL}/api/show", json={"model": MODEL})
@@ -134,7 +192,62 @@ async def info():
     if r.status_code != 200:
         raise HTTPException(503, f"Model '{MODEL}' isn't installed in Ollama. See README to create it.")
     d = r.json().get("details", {})
-    return {"model": MODEL, "params": d.get("parameter_size"), "quant": d.get("quantization_level")}
+    return {"model": MODEL, "params": d.get("parameter_size"), "quant": d.get("quantization_level"),
+            "backend": "local", "backends": BACKENDS}
+
+
+async def relay_to_remote(req: "RewriteRequest"):
+    """Stream a rewrite from the Modal deployment back to the browser, event by event."""
+    payload = req.model_dump() | {"backend": "local"}
+
+    def err(message: str) -> bytes:
+        return (json.dumps({"type": "error", "message": message}) + "\n").encode()
+
+    async def relay():
+        yield (json.dumps({"type": "remote_wait"}) + "\n").encode()
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=30)) as client:
+                async with client.stream("POST", f"{REMOTE_URL}/api/rewrite", json=payload,
+                                         auth=("humanizer", REMOTE_PASSWORD)) as r:
+                    if r.status_code == 401:
+                        yield err("Modal rejected the password. Check HUMANIZER_PASSWORD in .env matches the deployed one.")
+                        return
+                    if r.status_code != 200:
+                        yield err(f"Modal returned {r.status_code}: {(await r.aread()).decode(errors='replace')[:200]}")
+                        return
+                    async for chunk in r.aiter_bytes():
+                        yield chunk
+        except httpx.HTTPError as e:
+            yield err(f"Can't reach Modal at {REMOTE_URL}: {e}")
+
+    return StreamingResponse(relay(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache, no-transform"})
+
+
+MAX_IMAGE_BYTES = 50 * 1024 * 1024
+
+
+@app.post("/api/image/strip")
+async def strip_image(request: Request):
+    """Body: raw image bytes. Returns the image with all metadata removed (pixels untouched).
+
+    The report goes in the X-Strip-Report header as JSON: format, removed, ai_markers.
+    """
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "No image received")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Image is larger than 50 MB")
+    try:
+        r = image_meta.strip(data)
+    except image_meta.UnsupportedImage as e:
+        raise HTTPException(415, str(e))
+    report = {k: r[k] for k in ("format", "removed", "ai_markers")}
+    report.update(size_before=len(data), size_after=len(r["data"]))
+    return Response(
+        r["data"], media_type=f"image/{r['format']}",
+        headers={"X-Strip-Report": json.dumps(report)},  # ASCII-only by default
+    )
 
 
 @app.get("/api/styles")
@@ -143,12 +256,16 @@ def styles():
 
 
 @app.post("/api/rewrite")
-async def rewrite(req: RewriteRequest):
+async def rewrite(req: RewriteRequest, http_request: Request):
     """Streams NDJSON events: start, progress, delta (live preview of version 1), chunk_done, error, done.
 
     Each chunk is sampled `versions` times; candidates are ranked with score() and
     sent best-first, so version k of the document = k-th best of every chunk.
     """
+    if req.backend not in BACKENDS:
+        raise HTTPException(400, f"Unknown backend '{req.backend}'. Available: {', '.join(BACKENDS)}")
+    if req.backend == "modal":
+        return await relay_to_remote(req)
     chunks = split_draft(req.text)
     profiles = []
     for wanted, kind in ((req.voice, "voice"), (req.style, "style")):
@@ -228,4 +345,18 @@ async def rewrite(req: RewriteRequest):
             return
         yield ev(type="done")
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson")
+    headers = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+    body = stream()
+    # Modal's proxy zstd-compresses responses for browsers and holds the whole stream
+    # until it ends. Sending gzip ourselves, flushed after every event, keeps it live.
+    if "gzip" in http_request.headers.get("accept-encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+        body = gzip_stream(body)
+    return StreamingResponse(body, media_type="application/x-ndjson", headers=headers)
+
+
+async def gzip_stream(events):
+    z = zlib.compressobj(wbits=31)  # 31 = gzip container
+    async for e in events:
+        yield z.compress(e.encode()) + z.flush(zlib.Z_SYNC_FLUSH)
+    yield z.flush()

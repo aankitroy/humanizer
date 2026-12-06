@@ -1,6 +1,6 @@
 # Humanizer
 
-A small web app that rewrites AI-written drafts so they read like a person wrote them. It runs locally with [npario/humanizer](https://huggingface.co/npario/humanizer) (Gemma-4 12B fine-tune, Apache-2.0), served by [Ollama](https://ollama.com). Nothing leaves your machine.
+A small web app that rewrites AI-written drafts so they read like a person wrote them. It runs locally with [npario/humanizer](https://huggingface.co/npario/humanizer) (Gemma-4 12B fine-tune, Apache-2.0), served by [Ollama](https://ollama.com). Nothing leaves your machine. You can optionally run it on your own Modal cloud GPU instead (see below).
 
 ## Setup (once)
 
@@ -47,6 +47,30 @@ Order: humanizer model → **Fix AI tells** → **Voice** → **Style rules** �
 Rules that need judgement (jargon, neat closing lines, claims nobody made) aren't checked automatically. Proofread for those. To add a voice or style, add a `StyleProfile` to `PROFILES` in `style.py`.
 
 To use a bigger file (e.g. Q8_0 for best quality), download it, change `FROM` in `models/Modelfile`, and re-run `ollama create`.
+
+## Image metadata
+
+The **Image metadata** section below the text panes takes a PNG, JPEG or WebP and returns a copy with its metadata removed (`image_meta.py`, no extra dependencies): EXIF, XMP, IPTC/Photoshop, comments, PNG text chunks (where Stable Diffusion and ComfyUI save prompts and workflows) and C2PA content credentials. It works on the file structure only, so the compressed image data is copied unchanged and the pixels are identical. Colour profiles are kept. It lists what it removed and which of those tags looked AI-related.
+
+It doesn't touch watermarks embedded in the pixels (e.g. Google's SynthID). Some platforms and laws require AI-generated images to be labelled; removing metadata doesn't change that.
+
+## Run it in the cloud (Modal, optional)
+
+`modal_app.py` hosts the same app on a [Modal](https://modal.com) T4 GPU that starts on the first request and shuts down after 2 minutes idle. With Modal's free $30 monthly credit, normal personal use costs nothing.
+
+1. Create a Modal account, then log this machine in: `.venv/bin/pip install modal && .venv/bin/modal token new`
+2. Create `.env` (git-ignored) with a password for the hosted page:
+   ```
+   HUMANIZER_PASSWORD=some long phrase
+   ```
+3. `./deploy.sh setup` once (downloads the model into Modal storage and checks its SHA-256), then `./deploy.sh` to deploy. Run `./deploy.sh` again after code changes.
+
+The hosted page asks for the password (any username). It won't start without one. A first rewrite after a quiet spell takes about 25 s extra while the GPU starts. To keep that short, the model is copied to local disk and NVIDIA's kernel compile cache is kept on the volume. Set a spending limit in Modal's billing settings.
+
+**Choosing where to run.** Add the deployed URL to `.env` and the local app shows a **Run on** dropdown with **This Mac** and **Modal cloud GPU**. With Modal selected, the local app relays rewrites to the hosted one using the same password, so your Mac doesn't load the model at all.
+```
+HUMANIZER_REMOTE_URL=https://<workspace>--humanizer-web.<region>.modal.run
+```
 
 ## Credits and license
 
