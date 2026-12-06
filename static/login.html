@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<meta name="robots" content="noindex" />
+<title>Sign in · Humanizer</title>
+<style>
+  @font-face { font-family: "Literata"; src: url(/static/fonts/literata-latin-opsz-normal.woff2) format("woff2"); font-weight: 200 900; font-display: swap; }
+  @font-face { font-family: "Literata"; src: url(/static/fonts/literata-latin-opsz-italic.woff2) format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
+  @font-face { font-family: "Instrument Sans"; src: url(/static/fonts/instrument-sans-latin-wght-normal.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+  :root {
+    --desk: #17222e; --desk-line: #2c3b4c; --desk-ink: #e4e8ec; --desk-muted: #93a1b2;
+    --paper: #f6f6f2; --paper-edge: #e3e3dc; --ink: #1b1f27; --ink-soft: #5d6370;
+    --brass: #c3a46a; --err: #a8362a;
+    --serif: "Literata", "Iowan Old Style", Georgia, serif;
+    --sans: "Instrument Sans", -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--desk); }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 32px 18px;
+    color: var(--desk-ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased;
+    background: radial-gradient(1000px 520px at 50% -10%, #22344a 0%, transparent 65%), var(--desk);
+  }
+  main { width: 100%; max-width: 400px; }
+  .wordmark { font: 400 48px/1 var(--serif); font-variation-settings: "opsz" 72; letter-spacing: -0.025em; margin: 0 0 10px; }
+  .lede { margin: 0 0 28px; color: var(--desk-muted); }
+  form {
+    background: var(--paper); color: var(--ink); border-radius: 3px; padding: 28px;
+    box-shadow: 0 1px 0 var(--paper-edge) inset, 0 1px 2px rgba(0, 0, 0, .35), 0 18px 40px -12px rgba(0, 0, 0, .55);
+  }
+  label { display: block; font: 600 14px var(--sans); margin-bottom: 8px; }
+  input {
+    width: 100%; font: 400 17px var(--serif); color: var(--ink); background: #fff; border: 1px solid #d6d6cf;
+    border-radius: 6px; padding: 11px 12px; outline: none;
+  }
+  input:focus-visible { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brass) 45%, transparent); }
+  .hint { font-size: 13px; color: var(--ink-soft); margin: 8px 0 0; }
+  .err { font-size: 14px; color: var(--err); margin: 10px 0 0; min-height: 1.4em; }
+  button {
+    margin-top: 14px; width: 100%; border: 0; border-radius: 6px; padding: 11px 16px; cursor: pointer;
+    background: var(--ink); color: var(--paper); font: 600 15px var(--sans);
+  }
+  button:hover:not(:disabled) { background: #2b3240; }
+  button:disabled { opacity: .6; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+  footer { margin-top: 18px; font-size: 13px; color: var(--desk-muted); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="wordmark">Humanizer</h1>
+  <p class="lede">Rewrites AI drafts into plain, human prose. This copy is private, so enter its password to continue.</p>
+  <form id="form">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus />
+    <p class="hint">You stay signed in on this browser for 30 days.</p>
+    <p class="err" id="err" role="alert"></p>
+    <button type="submit" id="go">Sign in</button>
+  </form>
+  <footer>Ask whoever set up this copy if you don't have the password.</footer>
+</main>
+<script>
+const form = document.getElementById("form"), err = document.getElementById("err"), go = document.getElementById("go");
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  err.textContent = ""; go.disabled = true; go.textContent = "Signing in…";
+  try {
+    const r = await fetch("/api/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: form.password.value }),
+    });
+    if (r.ok) { location.replace("/"); return; }
+    const d = await r.json().catch(() => ({}));
+    err.textContent = typeof d.detail === "string" ? d.detail : "Couldn't sign in. Try again.";
+    form.password.select();
+  } catch {
+    err.textContent = "Can't reach the server. Check your connection and try again.";
+  }
+  go.disabled = false; go.textContent = "Sign in";
+});
+</script>
+</body>
+</html>

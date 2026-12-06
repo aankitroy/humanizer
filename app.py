@@ -6,7 +6,10 @@ follow the model's USAGE.md exactly: raw completion, byte-for-byte prompt,
 temperature 1.0 / top-p 0.95 with every other sampler off, stop on EOS only.
 """
 
+import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -15,7 +18,7 @@ import zlib
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -144,26 +147,73 @@ class RewriteRequest(BaseModel):
 
 app = FastAPI(title="Humanizer")
 
-# Optional password (used when hosted). The browser shows its own sign-in box;
-# any username works, the password must match HUMANIZER_PASSWORD.
+# Optional password (used when hosted). People sign in on /login and get a session
+# cookie; scripts (like the local app relaying to Modal) can use HTTP Basic auth instead.
 PASSWORD = os.environ.get("HUMANIZER_PASSWORD", "")
+SESSION_COOKIE = "humanizer_session"
+SESSION_DAYS = 30
+PUBLIC_PATHS = ("/login", "/api/login", "/static/fonts/")
+
+
+def session_token() -> str:
+    """Stateless session value derived from the password, so changing it signs everyone out."""
+    return hmac.new(PASSWORD.encode(), b"humanizer-session-v1", hashlib.sha256).hexdigest()
+
+
+def is_signed_in(request: Request) -> bool:
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if cookie and secrets.compare_digest(cookie, session_token()):
+        return True
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("basic "):
+        try:
+            _, _, given = base64.b64decode(auth[6:]).decode().partition(":")
+            return secrets.compare_digest(given.encode(), PASSWORD.encode())
+        except (ValueError, UnicodeDecodeError):
+            return False
+    return False
 
 
 @app.middleware("http")
 async def require_password(request: Request, call_next):
-    if PASSWORD:
-        ok = False
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("basic "):
-            try:
-                _, _, given = base64.b64decode(auth[6:]).decode().partition(":")
-                ok = secrets.compare_digest(given.encode(), PASSWORD.encode())
-            except (ValueError, UnicodeDecodeError):
-                pass
-        if not ok:
-            return Response("Password required", status_code=401,
-                            headers={"WWW-Authenticate": 'Basic realm="Humanizer", charset="UTF-8"'})
+    path = request.url.path
+    if PASSWORD and not path.startswith(PUBLIC_PATHS) and not is_signed_in(request):
+        if request.method == "GET" and not path.startswith("/api/"):
+            return RedirectResponse("/login", status_code=303)
+        return JSONResponse({"detail": "Sign in to use Humanizer."}, status_code=401)
     return await call_next(request)
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(max_length=500)
+
+
+@app.get("/login")
+def login_page(request: Request):
+    if not PASSWORD or is_signed_in(request):
+        return RedirectResponse("/", status_code=303)
+    return FileResponse(os.path.join(HERE, "static", "login.html"))
+
+
+@app.post("/api/login")
+async def login(body: LoginRequest, request: Request):
+    if not PASSWORD:
+        return {"ok": True}
+    if not secrets.compare_digest(body.password.encode(), PASSWORD.encode()):
+        await asyncio.sleep(1.5)  # slows down password guessing
+        raise HTTPException(401, "That password isn't right.")
+    secure = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    resp = JSONResponse({"ok": True})
+    resp.set_cookie(SESSION_COOKIE, session_token(), max_age=SESSION_DAYS * 86400,
+                    httponly=True, secure=secure, samesite="lax")
+    return resp
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
 
 
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
@@ -176,14 +226,14 @@ def index():
 
 @app.get("/api/backends")
 def backends():
-    return {"backends": BACKENDS}
+    return {"backends": BACKENDS, "signed_in": bool(PASSWORD)}
 
 
 @app.get("/api/info")
 async def info(backend: str = "local"):
     if backend == "modal" and "modal" in BACKENDS:
         # Not pinged on purpose: any request wakes (and bills) the cloud GPU.
-        return {"model": MODEL, "backend": "modal", "backends": BACKENDS}
+        return {"model": MODEL, "backend": "modal", "backends": BACKENDS, "signed_in": bool(PASSWORD)}
     try:
         async with httpx.AsyncClient(timeout=5) as client:
             r = await client.post(f"{OLLAMA_URL}/api/show", json={"model": MODEL})
@@ -193,7 +243,7 @@ async def info(backend: str = "local"):
         raise HTTPException(503, f"Model '{MODEL}' isn't installed in Ollama. See README to create it.")
     d = r.json().get("details", {})
     return {"model": MODEL, "params": d.get("parameter_size"), "quant": d.get("quantization_level"),
-            "backend": "local", "backends": BACKENDS}
+            "backend": "local", "backends": BACKENDS, "signed_in": bool(PASSWORD)}
 
 
 async def relay_to_remote(req: "RewriteRequest"):

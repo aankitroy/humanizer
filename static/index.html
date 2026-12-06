@@ -129,7 +129,33 @@
   .drop a.btn { text-decoration: none; display: inline-block; margin-top: 14px; }
   .drop-empty { font: italic 400 17px/1.5 var(--serif); color: #8b9099; }
 
-  footer { border-top: 1px solid var(--desk-line); padding: 18px 0 40px; color: var(--desk-muted); font-size: 13px; }
+  footer { border-top: 1px solid var(--desk-line); padding: 18px 0 40px; color: var(--desk-muted); font-size: 13px; display: flex; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+  .linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--desk-ink); text-decoration: underline; text-decoration-color: var(--desk-line); text-underline-offset: 3px; cursor: pointer; }
+  .linkbtn:hover { text-decoration-color: currentColor; }
+  .status-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .status-wrap .linkbtn { font-size: 13px; }
+
+  /* setup guide */
+  dialog.guide {
+    width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 0; border-radius: 3px;
+    background: var(--paper); color: var(--ink); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .7);
+  }
+  dialog.guide:focus-visible { outline: none; }
+  dialog.guide::backdrop { background: rgba(10, 16, 23, .72); }
+  .guide-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 26px 32px 6px; }
+  .guide h2 { font: 400 28px/1.15 var(--serif); font-variation-settings: "opsz" 36; letter-spacing: -0.01em; margin: 0; }
+  .guide-body { padding: 0 32px 28px; overflow: auto; }
+  .guide-body > p { color: var(--ink-soft); margin: 6px 0 18px; max-width: 62ch; }
+  .guide ol { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  .guide li { counter-increment: step; position: relative; padding: 16px 0 16px 44px; border-top: 1px solid var(--paper-edge); }
+  .guide li::before { content: counter(step); position: absolute; left: 0; top: 15px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 600 13px var(--sans); background: color-mix(in srgb, var(--brass) 30%, var(--paper)); color: var(--ink); }
+  .guide h3 { font: 600 15px/1.4 var(--sans); margin: 3px 0 4px; }
+  .guide li p { margin: 0 0 8px; color: var(--ink-soft); font-size: 14px; max-width: 60ch; }
+  .cmd { position: relative; margin: 8px 0 0; }
+  .cmd pre { margin: 0; background: #1e2631; color: #e6e9ee; border-radius: 6px; padding: 12px 84px 12px 14px; font: 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmd button { position: absolute; top: 8px; right: 8px; border: 1px solid #3a4554; background: #2a3442; color: #e6e9ee; border-radius: 5px; padding: 3px 10px; font: 500 12px var(--sans); cursor: pointer; }
+  .cmd button:hover { background: #35414f; }
+  .guide a { color: var(--ink); text-underline-offset: 3px; }
 
   @media (max-width: 860px) {
     .wrap { padding: 0 18px; }
@@ -152,7 +178,10 @@
       <h1 class="wordmark">Humanizer</h1>
       <p class="tagline">Paste an AI draft and get it back in plain, human prose. Uses the open <a href="https://huggingface.co/npario/humanizer" target="_blank" rel="noopener">npario/humanizer</a> model, on your own Mac or your own cloud GPU. Nothing goes to a third-party AI service.</p>
     </div>
-    <span id="status" class="model">Connecting to the model…</span>
+    <div class="status-wrap">
+      <span id="status" class="model">Connecting to the model…</span>
+      <button class="linkbtn" id="setupHint" hidden>How to set up the model on this Mac</button>
+    </div>
   </header>
 
   <div class="rail" role="group" aria-label="Rewrite settings">
@@ -207,7 +236,55 @@
     </div>
   </section>
 
-  <footer>Proofread names, dates and figures before you send anything. Rewrites are a writing aid, not a guarantee of how any detector will score the text.</footer>
+  <footer>
+    <span>Proofread names, dates and figures before you send anything. Rewrites are a writing aid, not a guarantee of how any detector will score the text.</span>
+    <span><button class="linkbtn" id="openSetup">Set up on your Mac</button><span id="signoutWrap" hidden> · <button class="linkbtn" id="signout">Sign out</button></span></span>
+  </footer>
+
+  <dialog class="guide" id="setup" aria-labelledby="setupTitle">
+    <div class="guide-head">
+      <h2 id="setupTitle">Run Humanizer on your Mac</h2>
+      <button class="btn" id="closeSetup">Close</button>
+    </div>
+    <div class="guide-body">
+      <p>About 15 minutes, most of it downloading. You need a Mac with Apple silicon and about 6 GB of free memory. Run each command in Terminal.</p>
+      <ol>
+        <li>
+          <h3>Install Ollama and start it</h3>
+          <p>Ollama runs the model. You can also download the app from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com</a> and open it instead.</p>
+          <div class="cmd"><pre>brew install ollama
+ollama serve</pre><button>Copy</button></div>
+        </li>
+        <li>
+          <h3>Get the Humanizer code</h3>
+          <p>In a new Terminal window, since <code>ollama serve</code> keeps running in the first one.</p>
+          <div class="cmd"><pre>git clone https://github.com/aankitroy/humanizer.git
+cd humanizer</pre><button>Copy</button></div>
+        </li>
+        <li>
+          <h3>Download the model and check it</h3>
+          <p>The 3.9 GB file from Hugging Face. The last command should print a code starting with 383e5ca8.</p>
+          <div class="cmd"><pre>mkdir -p models && curl -L -o models/humanizer-12b-IQ2_XS-QAT.gguf \
+  https://huggingface.co/npario/humanizer/resolve/main/humanizer-12b-IQ2_XS-QAT.gguf
+shasum -a 256 models/humanizer-12b-IQ2_XS-QAT.gguf</pre><button>Copy</button></div>
+        </li>
+        <li>
+          <h3>Add the model to Ollama</h3>
+          <p>Registers it under the name <code>humanizer</code> with the right settings.</p>
+          <div class="cmd"><pre>cd models && ollama create humanizer -f Modelfile && cd ..</pre><button>Copy</button></div>
+        </li>
+        <li>
+          <h3>Install and start the app</h3>
+          <div class="cmd"><pre>python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/uvicorn app:app --port 7861</pre><button>Copy</button></div>
+        </li>
+        <li>
+          <h3>Open it</h3>
+          <p>Go to <a href="http://localhost:7861" target="_blank" rel="noopener">localhost:7861</a>. The status at the top should say the model is ready on this Mac. Next time, only the last step's second command and an open Ollama are needed.</p>
+        </li>
+      </ol>
+    </div>
+  </dialog>
 </div>
 
 <script>
@@ -219,11 +296,12 @@ let modelLine = "";
 function setStatus(msg, isErr = false) { $("status").textContent = msg || modelLine; $("status").className = "model" + (isErr ? " err" : ""); }
 async function loadBackends() {
   try {
-    const { backends } = await (await fetch("/api/backends")).json();
+    const { backends, signed_in } = await (await fetch("/api/backends")).json();
     $("backend").innerHTML = Object.entries(backends).map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join("");
     const saved = localStorage.getItem("humanizer.backend");
     if (saved && saved in backends) $("backend").value = saved;
     $("backendField").hidden = Object.keys(backends).length < 2;
+    $("signoutWrap").hidden = !signed_in;
   } catch {}
 }
 async function loadStatus() {
@@ -235,7 +313,11 @@ async function loadStatus() {
       ? "Runs on Modal's cloud GPU. After a quiet spell the first rewrite takes about 30 s longer."
       : `${d.model} ${d.params || ""} is ready on this Mac`.replace(/\s+/g, " ");
     setStatus("");
-  } catch (e) { modelLine = ""; setStatus(e.message || "Server unreachable", true); }
+    $("setupHint").hidden = true;
+  } catch (e) {
+    modelLine = ""; setStatus(e.message || "Server unreachable", true);
+    $("setupHint").hidden = backend !== "local";
+  }
 }
 async function loadInfo() {
   await loadBackends();
@@ -365,6 +447,19 @@ async function run() {
   }
 }
 loadInfo();
+
+// ---- Setup guide and sign out ----
+const openSetup = () => $("setup").showModal();
+$("openSetup").onclick = openSetup;
+$("setupHint").onclick = openSetup;
+$("closeSetup").onclick = () => $("setup").close();
+$("setup").addEventListener("click", (e) => { if (e.target === $("setup")) $("setup").close(); });
+for (const b of document.querySelectorAll(".cmd button")) b.onclick = async () => {
+  await navigator.clipboard.writeText(b.previousElementSibling.textContent);
+  b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200);
+};
+if (location.hash === "#setup") openSetup();
+$("signout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.replace("/login"); };
 
 // ---- Image metadata ----
 let imgUrl = null;
