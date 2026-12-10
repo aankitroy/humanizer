@@ -136,6 +136,7 @@ class StyleProfile:
     calm_punctuation: bool = False  # "!" -> "."
     strip_hashtags: bool = False
     min_first_person: float | None = None  # I/we/my/our per 100 words
+    banned_label: str = "hype words"
 
     def polish(self, text: str) -> str:
         t = text
@@ -174,7 +175,7 @@ class StyleProfile:
             banned = sorted({m.group(0).lower() for m in rx.finditer(text)})
             if banned:
                 penalty += 5 * len(banned)
-                notes.append("hype words: " + ", ".join(banned))
+                notes.append(f"{self.banned_label}: " + ", ".join(banned))
         if self.max_adverbs is not None:
             adverbs = [w for w in re.findall(r"\b[a-zA-Z]+ly\b", text) if w.lower() not in NOT_ADVERBS]
             if len(adverbs) > self.max_adverbs:
@@ -275,3 +276,34 @@ PROFILES: dict[str, StyleProfile] = {
     ),
 }
 STYLES = PROFILES  # backwards-compatible name
+
+
+# ---------------------------------------------------------------- your own voices and styles
+
+def _literal(phrase: str) -> str:
+    """Plain words from the form, matched as text (never as a regex) and as whole words."""
+    phrase = phrase.strip()
+    rx = r"\s+".join(map(re.escape, phrase.split()))
+    return rx + (r"\b" if re.match(r".*\w$", phrase) else "")
+
+
+def from_spec(spec: dict) -> StyleProfile:
+    """Build a profile from the "Add your own" form (see CustomProfile in app.py)."""
+    swaps = [(_literal(old), new.strip().replace("\\", "\\\\"))
+             for old, new in spec.get("swaps", []) if old.strip()]
+    return StyleProfile(
+        id=spec["id"], label=spec["label"], kind=spec["kind"], source="added in the app",
+        banned=[_literal(w) for w in spec.get("avoid", []) if w.strip()],
+        banned_label="words to avoid",
+        swaps=swaps,
+        max_adverbs=spec.get("max_adverbs"),
+        target_sentence_words=spec.get("sentence_words"),
+        no_dash_pauses=spec.get("no_dash_pauses", False),
+        no_emoji=spec.get("no_emoji", False),
+        british=spec.get("british", False),
+        indian_numbers=spec.get("indian_numbers", False),
+        contractions=spec.get("contractions", False),
+        calm_punctuation=spec.get("calm_punctuation", False),
+        strip_hashtags=spec.get("strip_hashtags", False),
+        min_first_person=2.0 if spec.get("first_person") else None,
+    )

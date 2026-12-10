@@ -136,7 +136,7 @@
   .status-wrap .linkbtn { font-size: 13px; }
 
   /* setup guide */
-  dialog.guide {
+  dialog.guide { color-scheme: light;
     width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 0; border-radius: 3px;
     background: var(--paper); color: var(--ink); box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .7);
   }
@@ -156,6 +156,31 @@
   .cmd button { position: absolute; top: 8px; right: 8px; border: 1px solid #3a4554; background: #2a3442; color: #e6e9ee; border-radius: 5px; padding: 3px 10px; font: 500 12px var(--sans); cursor: pointer; }
   .cmd button:hover { background: #35414f; }
   .guide a { color: var(--ink); text-underline-offset: 3px; }
+
+  /* your own voice or style */
+  .pick { display: inline-flex; align-items: center; gap: 8px; }
+  .pick .linkbtn { font-size: 13px; color: var(--desk-muted); }
+  .pick .linkbtn:hover { color: var(--desk-ink); }
+  .pf { display: grid; gap: 18px; }
+  .pf label.lbl, .pf .lbl { display: block; font: 600 14px var(--sans); margin-bottom: 6px; }
+  .pf .help { font-size: 13px; color: var(--ink-soft); margin: 6px 0 0; max-width: 60ch; }
+  .pf input[type=text], .pf input[type=number], .pf textarea {
+    width: 100%; font: 400 15px/1.5 var(--sans); color: var(--ink); background: #fff; border: 1px solid #d6d6cf;
+    border-radius: 6px; padding: 9px 11px; outline: none;
+  }
+  .pf textarea { min-height: 84px; resize: vertical; font-family: var(--serif); }
+  .pf input:focus-visible, .pf textarea:focus-visible { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brass) 45%, transparent); }
+  .pf input[type=number] { width: 84px; }
+  .pf .kind { display: inline-flex; gap: 18px; }
+  .pf .kind label, .pf .rules label { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+  .pf .rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 22px; }
+  .pf input[type=checkbox], .pf input[type=radio] { accent-color: var(--ink); width: 15px; height: 15px; margin: 0; }
+  .pf .nums { display: flex; flex-wrap: wrap; gap: 10px 28px; font-size: 14px; }
+  .pf .nums label { display: flex; align-items: center; gap: 8px; }
+  .pf .err { color: var(--err-paper); font-size: 14px; margin: 0; min-height: 1.4em; }
+  .pf-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--paper-edge); padding-top: 16px; }
+  .pf-foot .danger { background: none; border: 0; padding: 0; color: var(--err-paper); font: 500 14px var(--sans); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  @media (max-width: 560px) { .pf .rules { grid-template-columns: 1fr; } }
 
   @media (max-width: 860px) {
     .wrap { padding: 0 18px; }
@@ -191,8 +216,8 @@
         <button data-v="1" title="Fastest">1</button><button data-v="3" class="on">3</button><button data-v="5" title="Best pick, slowest">5</button>
       </div>
     </div>
-    <label class="field">Voice <select id="voice"><option value="">Neutral</option></select></label>
-    <label class="field">Style rules <select id="style"><option value="">None</option></select></label>
+    <div class="field pick"><label for="voice">Voice</label> <select id="voice"></select><button class="linkbtn" id="editVoice" hidden>Edit</button></div>
+    <div class="field pick"><label for="style">Style rules</label> <select id="style"></select><button class="linkbtn" id="editStyle" hidden>Edit</button></div>
     <div class="toggles">
       <label class="chk"><input type="checkbox" id="tells" checked /> Fix AI tells</label>
       <label class="chk"><input type="checkbox" id="lower" /> All lowercase</label>
@@ -285,6 +310,64 @@ shasum -a 256 models/humanizer-12b-IQ2_XS-QAT.gguf</pre><button>Copy</button></d
       </ol>
     </div>
   </dialog>
+
+  <dialog class="guide" id="prof" aria-labelledby="profTitle">
+    <div class="guide-head">
+      <h2 id="profTitle">Add your own voice or style</h2>
+    </div>
+    <div class="guide-body">
+      <p>These rules are applied to every version after the model rewrites it, and versions that still break them are ranked lower. Words are matched exactly as you type them.</p>
+      <form class="pf" id="pform" method="dialog">
+        <div>
+          <label class="lbl" for="pLabel">Name</label>
+          <input type="text" id="pLabel" maxlength="60" required placeholder="e.g. Friendly support replies" />
+        </div>
+        <div>
+          <span class="lbl">Show it under</span>
+          <div class="kind">
+            <label><input type="radio" name="pKind" value="voice" checked /> Voice</label>
+            <label><input type="radio" name="pKind" value="style" /> Style rules</label>
+          </div>
+          <p class="help">Pick one of each per rewrite, so a voice and a style can be combined.</p>
+        </div>
+        <div>
+          <label class="lbl" for="pSwaps">Replace words</label>
+          <textarea id="pSwaps" placeholder="utilise -> use&#10;reach out -> write&#10;basically ->"></textarea>
+          <p class="help">One per line, old word on the left. Leave the right side empty to delete the word.</p>
+        </div>
+        <div>
+          <label class="lbl" for="pAvoid">Words to avoid</label>
+          <textarea id="pAvoid" placeholder="synergy, game changer, circle back"></textarea>
+          <p class="help">Separate with commas or new lines. Versions that still use them are ranked lower and the words are listed under the rewrite.</p>
+        </div>
+        <div>
+          <span class="lbl">Rules</span>
+          <div class="rules">
+            <label><input type="checkbox" data-r="contractions" /> Use contractions (don't, it's)</label>
+            <label><input type="checkbox" data-r="british" /> British spelling (organise, colour)</label>
+            <label><input type="checkbox" data-r="indian_numbers" /> ₹ amounts in lakh and crore</label>
+            <label><input type="checkbox" data-r="first_person" /> Prefer I and we</label>
+            <label><input type="checkbox" data-r="no_emoji" /> No emoji</label>
+            <label><input type="checkbox" data-r="strip_hashtags" /> Remove hashtags</label>
+            <label><input type="checkbox" data-r="calm_punctuation" /> No exclamation marks</label>
+            <label><input type="checkbox" data-r="no_dash_pauses" /> No dashes as pauses</label>
+          </div>
+        </div>
+        <div class="nums">
+          <label>Keep sentences around <input type="number" id="pWords" min="5" max="60" placeholder="—" /> words</label>
+          <label>At most <input type="number" id="pAdverbs" min="0" max="50" placeholder="—" /> “-ly” adverbs</label>
+        </div>
+        <p class="err" id="pErr" role="alert"></p>
+        <div class="pf-foot">
+          <span><button type="button" class="danger" id="pDelete" hidden>Delete</button></span>
+          <span>
+            <button type="button" class="btn" id="pCancel">Cancel</button>
+            <button type="submit" class="btn primary" id="pSave">Save</button>
+          </span>
+        </div>
+      </form>
+    </div>
+  </dialog>
 </div>
 
 <script>
@@ -322,14 +405,8 @@ async function loadStatus() {
 async function loadInfo() {
   await loadBackends();
   await loadStatus();
+  await loadStyles();
   try {
-    const d = await (await fetch("/api/styles")).json();
-    for (const kind of ["voice", "style"])
-      $(kind).innerHTML += d.styles.filter((x) => x.kind === kind).map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("");
-    for (const id of ["voice", "style"]) {
-      const saved = localStorage.getItem("humanizer." + id);
-      if (saved !== null && [...$(id).options].some((o) => o.value === saved)) $(id).value = saved;
-    }
     for (const id of ["tells", "lower"]) {
       const saved = localStorage.getItem("humanizer." + id);
       if (saved !== null) $(id).checked = saved === "1";
@@ -363,7 +440,110 @@ function show() {
 
 $("diff").onchange = render;
 $("backend").onchange = () => { localStorage.setItem("humanizer.backend", $("backend").value); loadStatus(); };
-for (const id of ["voice", "style"]) $(id).onchange = () => localStorage.setItem("humanizer." + id, $(id).value);
+// ---- Voices and styles, including your own ----
+let customs = {};
+const NEW = "__new";
+async function loadStyles(select = {}) {
+  try {
+    const d = await (await fetch("/api/styles")).json();
+    customs = Object.fromEntries(d.styles.filter((x) => x.custom).map((x) => [x.id, x.spec]));
+    for (const kind of ["voice", "style"]) {
+      const opt = (x) => `<option value="${x.id}">${esc(x.label)}</option>`;
+      const mine = d.styles.filter((x) => x.kind === kind && x.custom);
+      $(kind).innerHTML = `<option value="">${kind === "voice" ? "Neutral" : "None"}</option>` +
+        d.styles.filter((x) => x.kind === kind && !x.custom).map(opt).join("") +
+        (mine.length ? `<optgroup label="Yours">${mine.map(opt).join("")}</optgroup>` : "") +
+        `<option value="${NEW}">Add your own…</option>`;
+      const want = select[kind] ?? localStorage.getItem("humanizer." + kind);
+      $(kind).value = want && [...$(kind).options].some((o) => o.value === want && o.value !== NEW) ? want : "";
+      $(kind).dataset.prev = $(kind).value;
+      localStorage.setItem("humanizer." + kind, $(kind).value);
+    }
+    syncEdit();
+  } catch {}
+}
+function syncEdit() {
+  $("editVoice").hidden = !customs[$("voice").value];
+  $("editStyle").hidden = !customs[$("style").value];
+}
+for (const id of ["voice", "style"]) $(id).onchange = () => {
+  if ($(id).value === NEW) { $(id).value = $(id).dataset.prev || ""; openProfile(null, id); return; }
+  $(id).dataset.prev = $(id).value;
+  localStorage.setItem("humanizer." + id, $(id).value);
+  syncEdit();
+};
+$("editVoice").onclick = () => openProfile($("voice").value);
+$("editStyle").onclick = () => openProfile($("style").value);
+
+let editing = null;
+const kindInputs = () => document.querySelectorAll('input[name="pKind"]');
+function openProfile(id, kind = "voice") {
+  const p = id ? customs[id] : { kind, avoid: [], swaps: [] };
+  editing = id;
+  $("profTitle").textContent = id ? `Edit “${p.label}”` : "Add your own voice or style";
+  $("pLabel").value = p.label || "";
+  kindInputs().forEach((r) => (r.checked = r.value === p.kind));
+  $("pSwaps").value = p.swaps.map(([a, b]) => `${a} -> ${b}`.trimEnd()).join("\n");
+  $("pAvoid").value = p.avoid.join(", ");
+  document.querySelectorAll(".pf [data-r]").forEach((c) => (c.checked = !!p[c.dataset.r]));
+  $("pWords").value = p.sentence_words ?? "";
+  $("pAdverbs").value = p.max_adverbs ?? "";
+  $("pErr").textContent = "";
+  $("pDelete").hidden = !id;
+  $("prof").showModal();
+  $("pLabel").focus();
+}
+function readProfile() {
+  const num = (v) => (v === "" ? null : +v);
+  const spec = {
+    label: $("pLabel").value.trim(),
+    kind: [...kindInputs()].find((r) => r.checked).value,
+    swaps: $("pSwaps").value.split("\n").map((l) => l.split(/\s*(?:->|→|=>)\s*/)).filter((x) => x[0].trim())
+      .map(([a, ...b]) => [a.trim(), b.join(" ").trim()]),
+    avoid: $("pAvoid").value.split(/[,\n]/).map((w) => w.trim()).filter(Boolean),
+    sentence_words: num($("pWords").value), max_adverbs: num($("pAdverbs").value),
+  };
+  document.querySelectorAll(".pf [data-r]").forEach((c) => (spec[c.dataset.r] = c.checked));
+  return spec;
+}
+const apiError = (d, fallback) =>
+  typeof d.detail === "string" ? d.detail
+  : Array.isArray(d.detail) ? d.detail.map((x) => `${x.loc.slice(1).join(" ")}: ${x.msg}`).join("; ")
+  : fallback;
+$("pform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const spec = readProfile();
+  if (!spec.label) { $("pErr").textContent = "Give it a name."; return $("pLabel").focus(); }
+  const swapsBad = spec.swaps.find(([a, b]) => !a && b);
+  if (swapsBad) { $("pErr").textContent = "Each replacement needs a word on the left."; return; }
+  $("pSave").disabled = true; $("pErr").textContent = "";
+  try {
+    const r = await fetch(editing ? `/api/styles/${editing}` : "/api/styles", {
+      method: editing ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(spec),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(apiError(d, "Couldn't save it."));
+    // Moving between Voice and Style clears it from the menu it left.
+    const other = d.kind === "voice" ? "style" : "voice";
+    await loadStyles({ [d.kind]: d.id, [other]: $(other).value === d.id ? "" : $(other).value });
+    $("prof").close();
+  } catch (err) {
+    $("pErr").textContent = err.message || "Couldn't save it.";
+  } finally { $("pSave").disabled = false; }
+});
+$("pCancel").onclick = () => $("prof").close();
+$("prof").addEventListener("click", (e) => { if (e.target === $("prof")) $("prof").close(); });
+$("pDelete").onclick = async () => {
+  if ($("pDelete").dataset.confirm !== "1") {
+    $("pDelete").dataset.confirm = "1"; $("pDelete").textContent = "Click again to delete";
+    return;
+  }
+  const r = await fetch(`/api/styles/${editing}`, { method: "DELETE" });
+  if (!r.ok) { $("pErr").textContent = apiError(await r.json(), "Couldn't delete it."); return; }
+  await loadStyles();
+  $("prof").close();
+};
+$("prof").addEventListener("close", () => { $("pDelete").dataset.confirm = ""; $("pDelete").textContent = "Delete"; });
 for (const id of ["tells", "lower"]) $(id).onchange = () => localStorage.setItem("humanizer." + id, $(id).checked ? "1" : "0");
 $("versions").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;

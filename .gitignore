@@ -16,3 +16,5 @@ styles/private/
 
 # Secrets (Modal tokens, app password)
 .env
+.vercel
+.env*

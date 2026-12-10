@@ -111,7 +111,10 @@ def web():
     os.environ.update(CUDA_CACHE_PATH=CUDA_CACHE, CUDA_CACHE_MAXSIZE=str(4 << 30))
     print(f"Copied model to local disk in {time.time() - t:.1f}s")
     start_ollama()
+    # Voices and styles added in the hosted page are kept on the volume.
+    os.environ["HUMANIZER_DATA_DIR"] = f"{VOL}/data"
     from app import app as fastapi_app, build_prompt, OPTIONS, MODEL
+    fastapi_app.state.after_save = volume.commit
 
     # Load the model and run one short rewrite with the app's real prompt and settings,
     # so the GPU kernels a rewrite needs are compiled (or read from the cache) now,

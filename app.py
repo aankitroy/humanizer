@@ -14,17 +14,20 @@ import json
 import os
 import re
 import secrets
+import tempfile
+import threading
 import zlib
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import image_meta
 import tells
-from style import PROFILES, to_lowercase
+from style import PROFILES, from_spec, to_lowercase
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -131,8 +134,93 @@ def read_dotenv(path: str) -> dict:
 # are relayed through this server, signed in with the hosted page's password.
 _dotenv = read_dotenv(os.path.join(HERE, ".env"))
 REMOTE_URL = (os.environ.get("HUMANIZER_REMOTE_URL") or _dotenv.get("HUMANIZER_REMOTE_URL", "")).rstrip("/")
-REMOTE_PASSWORD = _dotenv.get("HUMANIZER_PASSWORD", "")
-BACKENDS = {"local": "This Mac"} | ({"modal": "Modal cloud GPU"} if REMOTE_URL else {})
+REMOTE_PASSWORD = os.environ.get("HUMANIZER_REMOTE_PASSWORD") or _dotenv.get("HUMANIZER_PASSWORD", "")
+# Relay-only (used on Vercel): no local model at all. Rewrites and saved voices/styles
+# all live on the Modal deployment, so every front end shares one list.
+RELAY_ONLY = os.environ.get("HUMANIZER_RELAY_ONLY") == "1"
+if RELAY_ONLY and not (REMOTE_URL and REMOTE_PASSWORD):
+    raise RuntimeError("HUMANIZER_RELAY_ONLY needs HUMANIZER_REMOTE_URL and HUMANIZER_REMOTE_PASSWORD")
+BACKENDS = ({} if RELAY_ONLY else {"local": "This Mac"}) | ({"modal": "Modal cloud GPU"} if REMOTE_URL else {})
+
+
+CUSTOM_ID = re.compile(r"^custom-[a-f0-9]{8}$")
+
+
+def remote_json(method: str, path: str, body: dict | None = None):
+    """Forward a small JSON request to the Modal deployment and pass its answer back."""
+    if path.startswith("/api/styles/") and not CUSTOM_ID.match(path.rsplit("/", 1)[1]):
+        raise HTTPException(404, "That voice or style no longer exists.")
+    try:
+        r = httpx.request(method, f"{REMOTE_URL}{path}", json=body, auth=("humanizer", REMOTE_PASSWORD),
+                          timeout=httpx.Timeout(60, connect=30))
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Can't reach Modal: {e}")
+    if r.status_code == 401:
+        raise HTTPException(502, "Modal rejected the password. Check HUMANIZER_REMOTE_PASSWORD.")
+    return JSONResponse(r.json(), status_code=r.status_code)
+
+
+class CustomProfile(BaseModel):
+    """A voice or style someone added in the app. Plain words only, never regexes."""
+    id: str | None = Field(default=None, pattern=r"^custom-[a-f0-9]{8}$")
+    label: str = Field(min_length=1, max_length=60)
+    kind: Literal["voice", "style"]
+    avoid: list[str] = Field(default=[], max_length=200)
+    swaps: list[tuple[str, str]] = Field(default=[], max_length=200)
+    max_adverbs: int | None = Field(default=None, ge=0, le=50)
+    sentence_words: int | None = Field(default=None, ge=5, le=60)
+    no_dash_pauses: bool = False
+    no_emoji: bool = False
+    british: bool = False
+    indian_numbers: bool = False
+    contractions: bool = False
+    calm_punctuation: bool = False
+    strip_hashtags: bool = False
+    first_person: bool = False
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _trim_label(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    def model_post_init(self, _):
+        self.avoid = list(dict.fromkeys(w.strip()[:80] for w in self.avoid if w.strip()))
+        self.swaps = [(a.strip()[:80], b.strip()[:80]) for a, b in self.swaps if a.strip()]
+
+
+# Custom voices and styles live in a JSON file: styles/private/ (git-ignored) locally,
+# HUMANIZER_DATA_DIR on the Modal volume when hosted.
+DATA_DIR = os.environ.get("HUMANIZER_DATA_DIR") or os.path.join(HERE, "styles", "private")
+CUSTOM_FILE = os.path.join(DATA_DIR, "custom-profiles.json")
+MAX_CUSTOM = 50
+_custom_lock = threading.Lock()
+
+
+def load_custom() -> dict[str, dict]:
+    try:
+        with open(CUSTOM_FILE) as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for p in raw:
+        try:
+            p = CustomProfile(**p)
+        except (ValidationError, TypeError):
+            continue  # a hand-edited or damaged entry shouldn't break the app
+        if p.id:
+            out[p.id] = p.model_dump()
+    return out
+
+
+def save_custom(profiles: dict[str, dict]) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump(list(profiles.values()), f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CUSTOM_FILE)
+    if hook := getattr(app.state, "after_save", None):  # Modal: commit the volume
+        hook()
 
 
 class RewriteRequest(BaseModel):
@@ -143,6 +231,9 @@ class RewriteRequest(BaseModel):
     voice: str | None = None   # voice profile, e.g. "indian-tech-founder"
     fix_tells: bool = True     # blader/humanizer AI-tell rules (tells.py)
     lowercase: bool = False
+    # Definitions of custom voice/style ids, sent along when relaying to Modal
+    # (whose saved profiles are separate from this Mac's).
+    custom: list[CustomProfile] = Field(default=[], max_length=2)
 
 
 app = FastAPI(title="Humanizer")
@@ -248,7 +339,9 @@ async def info(backend: str = "local"):
 
 async def relay_to_remote(req: "RewriteRequest"):
     """Stream a rewrite from the Modal deployment back to the browser, event by event."""
-    payload = req.model_dump() | {"backend": "local"}
+    saved = load_custom()
+    inline = [saved[i] for i in (req.voice, req.style) if i in saved]
+    payload = req.model_dump() | {"backend": "local", "custom": inline}
 
     def err(message: str) -> bytes:
         return (json.dumps({"type": "error", "message": message}) + "\n").encode()
@@ -302,7 +395,52 @@ async def strip_image(request: Request):
 
 @app.get("/api/styles")
 def styles():
-    return {"styles": [{"id": p.id, "label": p.label, "kind": p.kind} for p in PROFILES.values()]}
+    if RELAY_ONLY:
+        return remote_json("GET", "/api/styles")
+    built_in = [{"id": p.id, "label": p.label, "kind": p.kind} for p in PROFILES.values()]
+    custom = [{"id": p["id"], "label": p["label"], "kind": p["kind"], "custom": True, "spec": p}
+              for p in load_custom().values()]
+    return {"styles": built_in + custom}
+
+
+@app.post("/api/styles")
+def add_style(body: CustomProfile):
+    if RELAY_ONLY:
+        return remote_json("POST", "/api/styles", body.model_dump())
+    with _custom_lock:
+        profiles = load_custom()
+        if len(profiles) >= MAX_CUSTOM:
+            raise HTTPException(400, f"You can keep up to {MAX_CUSTOM} of your own voices and styles. Delete one first.")
+        body.id = "custom-" + secrets.token_hex(4)
+        profiles[body.id] = body.model_dump()
+        save_custom(profiles)
+    return profiles[body.id]
+
+
+@app.put("/api/styles/{style_id}")
+def update_style(style_id: str, body: CustomProfile):
+    if RELAY_ONLY:
+        return remote_json("PUT", f"/api/styles/{style_id}", body.model_dump())
+    with _custom_lock:
+        profiles = load_custom()
+        if style_id not in profiles:
+            raise HTTPException(404, "That voice or style no longer exists.")
+        body.id = style_id
+        profiles[style_id] = body.model_dump()
+        save_custom(profiles)
+    return profiles[style_id]
+
+
+@app.delete("/api/styles/{style_id}")
+def delete_style(style_id: str):
+    if RELAY_ONLY:
+        return remote_json("DELETE", f"/api/styles/{style_id}")
+    with _custom_lock:
+        profiles = load_custom()
+        if profiles.pop(style_id, None) is None:
+            raise HTTPException(404, "That voice or style no longer exists.")
+        save_custom(profiles)
+    return {"ok": True}
 
 
 @app.post("/api/rewrite")
@@ -317,10 +455,13 @@ async def rewrite(req: RewriteRequest, http_request: Request):
     if req.backend == "modal":
         return await relay_to_remote(req)
     chunks = split_draft(req.text)
+    known = {**PROFILES}
+    known.update({i: from_spec(p) for i, p in load_custom().items()})
+    known.update({c.id: from_spec(c.model_dump()) for c in req.custom if c.id})
     profiles = []
     for wanted, kind in ((req.voice, "voice"), (req.style, "style")):
         if wanted:
-            p = PROFILES.get(wanted)
+            p = known.get(wanted)
             if not p or p.kind != kind:
                 raise HTTPException(400, f"Unknown {kind} '{wanted}'")
             profiles.append(p)

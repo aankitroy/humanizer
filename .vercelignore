@@ -1,0 +1,12 @@
+.env
+.env.*
+.venv
+.git
+.vincent
+__pycache__
+models
+styles/private
+styles/my-writing-style.md
+*.gguf
+modal_app.py
+deploy.sh
